@@ -26,66 +26,127 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: APK derle
+      - name: APK derle ve build.log olustur
+        id: derle
         shell: bash
         run: |
-          set -e
+          set +e
+          LOG="$GITHUB_WORKSPACE/build.log"
+          : > "$LOG"
 
-          if [ -f "project/settings.gradle" ] || [ -f "project/settings.gradle.kts" ] || [ -f "project/build.gradle" ] || [ -f "project/build.gradle.kts" ]; then
-            cd project
-          fi
+          {
+            echo "===== LENZY BUILD LOG ====="
+            echo "Tarih (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "Commit: $GITHUB_SHA"
+            echo "Ref: $GITHUB_REF"
+            echo ""
+            echo "===== REPO DOSYALARI ====="
+            find . -maxdepth 3 -not -path "./.git/*" | sort
+            echo ""
 
-          echo "Derleme klasoru: $(pwd)"
-          ls -la
+            DIR=""
+            if [ -f "project/settings.gradle" ] || [ -f "project/settings.gradle.kts" ]; then
+              DIR="project"
+              echo "Proje bulundu: project/"
+            elif [ -f "settings.gradle" ] || [ -f "settings.gradle.kts" ]; then
+              DIR="."
+              echo "Proje bulundu: repo koku"
+            else
+              ZIP="$(ls -1 *.zip 2>/dev/null | head -1)"
+              if [ -n "$ZIP" ]; then
+                echo "Zip bulundu: $ZIP"
+                echo "Zip aciliyor..."
+                rm -rf extracted
+                mkdir -p extracted
+                unzip -o "$ZIP" -d extracted
+                echo ""
+                echo "===== ZIP ICERIGI ====="
+                find extracted -maxdepth 3 | sort
+                echo ""
+                if [ -f "extracted/project/settings.gradle" ]; then
+                  DIR="extracted/project"
+                elif [ -f "extracted/settings.gradle" ]; then
+                  DIR="extracted"
+                else
+                  FOUND="$(find extracted -name settings.gradle -o -name settings.gradle.kts | head -1)"
+                  if [ -n "$FOUND" ]; then
+                    DIR="$(dirname "$FOUND")"
+                  fi
+                fi
+                echo "Secilen proje klasoru: $DIR"
+              else
+                echo "HATA: Ne project klasoru, ne settings.gradle, ne de zip bulundu!"
+              fi
+            fi
 
-          python3 << 'PY'
-          import pathlib
+            if [ -z "$DIR" ]; then
+              echo "HATA: Derlenecek proje bulunamadi."
+              exit 2
+            fi
 
-          for name in ("settings.gradle", "settings.gradle.kts"):
-              path = pathlib.Path(name)
-              if not path.exists():
-                  continue
+            cd "$DIR" || exit 3
+            echo ""
+            echo "===== DERLEME KLASORU: $(pwd) ====="
+            ls -la
+            echo ""
+            echo "===== DOSYALAR ====="
+            find . -maxdepth 4 -type f | sort | head -100
+            echo ""
+            echo "===== GRADLE BASLIYOR ====="
 
-              text = path.read_text(encoding="utf-8")
+            if [ -f "gradlew" ]; then
+              chmod +x gradlew
+              ./gradlew assembleDebug --stacktrace
+            else
+              gradle assembleDebug --stacktrace
+            fi
+            CODE=$?
 
-              if "pluginManagement" not in text:
-                  block = (
-                      "pluginManagement {\n"
-                      "    repositories {\n"
-                      "        google()\n"
-                      "        mavenCentral()\n"
-                      "        gradlePluginPortal()\n"
-                      "    }\n"
-                      "}\n\n"
-                  )
-                  text = block + text
-              elif "gradlePluginPortal()" in text:
-                  text = text.replace(
-                      "gradlePluginPortal()",
-                      "google()\n        mavenCentral()\n        gradlePluginPortal()",
-                      1,
-                  )
-              elif "repositories" in text:
-                  text = text.replace(
-                      "repositories {",
-                      "repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()",
-                      1,
-                  )
+            echo ""
+            echo "===== GRADLE BITTI, CIKIS KODU: $CODE ====="
+            echo ""
+            echo "===== APK DOSYALARI ====="
+            find "$GITHUB_WORKSPACE" -name "*.apk" -not -path "*/.git/*"
+            exit $CODE
+          } 2>&1 | tee -a "$LOG"
 
-              path.write_text(text, encoding="utf-8")
-              print(name, "kontrol edildi")
-          PY
+          CODE=${PIPESTATUS[0]}
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Derleme cikis kodu: $CODE" | tee -a "$LOG"
+          exit 0
 
-          if [ -f "gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug --stacktrace
-          else
-            gradle assembleDebug --stacktrace
-          fi
+      - name: Build logunu ozete yaz
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Build Log"
+            echo ""
+            echo '```'
+            tail -c 60000 build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build log yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
 
       - name: APK yukle
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
           path: "**/build/outputs/apk/debug/*.apk"
-          if-no-files-found: error
+          if-no-files-found: warn
+
+      - name: Hata varsa kirmizi yap
+        if: steps.derle.outputs.code != '0'
+        shell: bash
+        run: |
+          echo "Derleme basarisiz, cikis kodu: ${{ steps.derle.outputs.code }}"
+          echo "Hatanin detayi yukaridaki Build Log ozetinde ve build-log artifactinde."
+          exit 1
