@@ -1,0 +1,91 @@
+name: APK Derle
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Kodu al
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.7 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: APK derle
+        shell: bash
+        run: |
+          set -e
+
+          if [ -f "project/settings.gradle" ] || [ -f "project/settings.gradle.kts" ] || [ -f "project/build.gradle" ] || [ -f "project/build.gradle.kts" ]; then
+            cd project
+          fi
+
+          echo "Derleme klasoru: $(pwd)"
+          ls -la
+
+          python3 << 'PY'
+          import pathlib
+
+          for name in ("settings.gradle", "settings.gradle.kts"):
+              path = pathlib.Path(name)
+              if not path.exists():
+                  continue
+
+              text = path.read_text(encoding="utf-8")
+
+              if "pluginManagement" not in text:
+                  block = (
+                      "pluginManagement {\n"
+                      "    repositories {\n"
+                      "        google()\n"
+                      "        mavenCentral()\n"
+                      "        gradlePluginPortal()\n"
+                      "    }\n"
+                      "}\n\n"
+                  )
+                  text = block + text
+              elif "gradlePluginPortal()" in text:
+                  text = text.replace(
+                      "gradlePluginPortal()",
+                      "google()\n        mavenCentral()\n        gradlePluginPortal()",
+                      1,
+                  )
+              elif "repositories" in text:
+                  text = text.replace(
+                      "repositories {",
+                      "repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()",
+                      1,
+                  )
+
+              path.write_text(text, encoding="utf-8")
+              print(name, "kontrol edildi")
+          PY
+
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
+
+      - name: APK yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
